@@ -1,0 +1,9 @@
+# Xcode per-user and build files
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+*.xcarchive
+
+# macOS
+.DS_Store
