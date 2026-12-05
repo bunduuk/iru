@@ -2,11 +2,17 @@
 
 A tiny Mac menu bar app that puts your Mac to sleep, or shuts it down, when a timer runs out. Start something playing, pick a time, and drift off.
 
+<p align="center">
+  <img src="docs/screenshots/sleep.png" width="260" alt="Iru set to Sleep, with 30, 60 and 90 minute presets">
+  <img src="docs/screenshots/counting-down.png" width="260" alt="Iru counting down to sleep">
+  <img src="docs/screenshots/shut-down.png" width="260" alt="Iru set to Shut Down">
+</p>
+
 ## Features
 
 - Lives in the menu bar, with the time left next to the moon icon
 - 30, 60 and 90 minute presets, or any custom time up to 24 hours
-- Sleep or Shut Down
+- Sleep or Shut Down, chosen before you start (cancel the timer to change it)
 - Cancel or add 15 minutes at any time
 - A warning one minute before the end, in case you're still awake
 - Keeps the Mac from idle-sleeping while it counts down

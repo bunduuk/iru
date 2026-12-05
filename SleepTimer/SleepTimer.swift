@@ -54,6 +54,11 @@ final class SleepTimerModel: ObservableObject {
         }
     }
 
+    func setAction(_ newAction: PowerAction) {
+        guard !isRunning else { return }
+        action = newAction
+    }
+
     func start(minutes: Int) {
         guard minutes > 0 else { return }
         message = nil
@@ -111,10 +116,6 @@ final class SleepTimerModel: ObservableObject {
 
     private func actionChanged() {
         message = nil
-        if action == .shutDown && isRunning && !checkShutDownPermission() {
-            action = .sleep
-            message = permissionHelp
-        }
     }
 
     private var permissionHelp: String {
@@ -443,7 +444,7 @@ struct MenuView: View {
         HStack(spacing: 4) {
             ForEach(PowerAction.allCases) { action in
                 let selected = model.action == action
-                Button { model.action = action } label: {
+                Button { model.setAction(action) } label: {
                     Label(action.rawValue, systemImage: action.symbol)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(selected ? Theme.background : Theme.muted)
@@ -453,6 +454,9 @@ struct MenuView: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                // The choice is fixed once a timer starts; cancel to change it.
+                .disabled(model.isRunning)
+                .opacity(model.isRunning && !selected ? 0.35 : 1)
             }
         }
         .padding(4)
