@@ -38,13 +38,13 @@ An app with unsaved work can still stop a shutdown, so save your work first.
 
 ## Build from source
 
-Open `SleepTimer.xcodeproj` in Xcode and press **⌘R**.
+Open `Iru.xcodeproj` in Xcode and press **⌘R**.
 
 ## Credits
 
 Iru is designed and directed by bunduuk. Most of the code was written by [Claude](https://www.anthropic.com/claude) (Anthropic), working from bunduuk's requirements, with every build tested by hand on a Mac.
 
-The handwriting font is [Caveat](https://fonts.google.com/specimen/Caveat) by Impallari Type, used under the SIL Open Font License (see `SleepTimer/Caveat-OFL.txt`).
+The handwriting font is [Caveat](https://fonts.google.com/specimen/Caveat) by Impallari Type, used under the SIL Open Font License (see `Iru/Caveat-OFL.txt`).
 
 ## Licence
 

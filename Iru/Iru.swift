@@ -10,7 +10,7 @@ enum PowerAction: String, CaseIterable, Identifiable {
 }
 
 @MainActor
-final class SleepTimerModel: ObservableObject {
+final class TimerModel: ObservableObject {
     @Published var action: PowerAction = .sleep {
         didSet { if action != oldValue { actionChanged() } }
     }
@@ -359,7 +359,7 @@ struct ProgressBar: View {
 }
 
 struct WarningView: View {
-    @ObservedObject var model: SleepTimerModel
+    @ObservedObject var model: TimerModel
 
     var body: some View {
         let accent = Theme.accent(model.action)
@@ -388,7 +388,7 @@ struct WarningView: View {
 }
 
 struct MenuView: View {
-    @ObservedObject var model: SleepTimerModel
+    @ObservedObject var model: TimerModel
     @State private var customText = "45"
 
     private var customMinutes: Int? {
@@ -542,8 +542,8 @@ struct MenuView: View {
 }
 
 @main
-struct SleepTimerApp: App {
-    @StateObject private var model = SleepTimerModel()
+struct IruApp: App {
+    @StateObject private var model = TimerModel()
 
     init() {
         // If another copy is already running, bring nothing up and quit this one.
