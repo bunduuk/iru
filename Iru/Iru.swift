@@ -1,12 +1,29 @@
 import SwiftUI
 import AppKit
 import CoreText
+import Carbon.HIToolbox
+import ServiceManagement
 
 enum PowerAction: String, CaseIterable, Identifiable {
     case sleep = "Sleep"
     case shutDown = "Shut Down"
     var id: String { rawValue }
     var symbol: String { self == .sleep ? "moon.zzz.fill" : "power" }
+}
+
+/// Settings Iru remembers between launches.
+private enum Keys {
+    static let lastMinutes = "lastMinutes"
+    static let customMinutes = "customMinutes"
+    static let fadeVolume = "fadeVolume"
+    static let restoreVolume = "restoreVolume"
+}
+
+/// Turns a number of minutes into "45 min" or "1 h 30 min".
+func formatMinutes(_ minutes: Int) -> String {
+    let h = minutes / 60, m = minutes % 60
+    if h == 0 { return "\(m) min" }
+    return m == 0 ? "\(h) h" : "\(h) h \(m) min"
 }
 
 @MainActor
@@ -19,10 +36,29 @@ final class TimerModel: ObservableObject {
     @Published private(set) var total: Int = 0
     @Published var message: String?
 
+    /// The length of the last timer started, used by the keyboard shortcut.
+    @Published private(set) var lastMinutes: Int
+    /// The last custom time typed in.
+    @Published private(set) var customMinutes: Int
+    @Published var fadeVolume: Bool {
+        didSet {
+            defaults.set(fadeVolume, forKey: Keys.fadeVolume)
+            if !fadeVolume { restoreVolume() }
+        }
+    }
+    @Published private(set) var launchAtLogin = false
+    private(set) var shortcutAvailable = false
+
+    private let defaults = UserDefaults.standard
     private var ticker: Timer?
     private var activity: NSObjectProtocol?
     private var warningPanel: NSPanel?
     private var warningShown = false
+    private var toastPanel: NSPanel?
+    private var toastGeneration = 0
+    private var shortcut: GlobalShortcut?
+    /// The output volume from before the fade started, while a fade is under way.
+    private var savedVolume: Int?
 
     var isRunning: Bool { endDate != nil }
 
@@ -45,13 +81,31 @@ final class TimerModel: ObservableObject {
     }
 
     init() {
+        let last = defaults.integer(forKey: Keys.lastMinutes)
+        lastMinutes = (1...1440).contains(last) ? last : 30
+        let custom = defaults.integer(forKey: Keys.customMinutes)
+        customMinutes = (1...1440).contains(custom) ? custom : 45
+        fadeVolume = defaults.bool(forKey: Keys.fadeVolume)
+
+        let center = NSWorkspace.shared.notificationCenter
         // If you put the Mac to sleep yourself, drop the timer so it
-        // can't shut the Mac down when you next wake it.
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.cancel() }
+        // can't shut the Mac down when you next wake it. The volume is
+        // put back on wake, so it doesn't blare out just before sleep.
+        center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cancel(restoringVolume: false) }
         }
+        center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.restoreVolume() }
+        }
+
+        // After a Shut Down with the fade on, the volume comes back here.
+        restoreVolume()
+        refreshLaunchAtLogin()
+
+        shortcut = GlobalShortcut { [weak self] in
+            MainActor.assumeIsolated { self?.toggleFromShortcut() }
+        }
+        shortcutAvailable = shortcut?.isRegistered ?? false
     }
 
     func setAction(_ newAction: PowerAction) {
@@ -60,12 +114,14 @@ final class TimerModel: ObservableObject {
     }
 
     func start(minutes: Int) {
-        guard minutes > 0 else { return }
+        guard (1...1440).contains(minutes) else { return }
         message = nil
         // Ask for permission now, while you're awake, not when the timer ends.
         if action == .shutDown && !checkShutDownPermission() { return }
 
         cancel()
+        lastMinutes = minutes
+        defaults.set(minutes, forKey: Keys.lastMinutes)
         endDate = Date().addingTimeInterval(Double(minutes * 60))
         remaining = minutes * 60
         total = remaining
@@ -81,16 +137,23 @@ final class TimerModel: ObservableObject {
         ticker = timer
     }
 
+    func startCustom(minutes: Int) {
+        customMinutes = minutes
+        defaults.set(minutes, forKey: Keys.customMinutes)
+        start(minutes: minutes)
+    }
+
     func addFifteenMinutes() {
         guard let end = endDate else { return }
         endDate = end.addingTimeInterval(15 * 60)
         total += 15 * 60
         warningShown = false
         closeWarning()
+        restoreVolume()
         tick()
     }
 
-    func cancel() {
+    func cancel(restoringVolume: Bool = true) {
         ticker?.invalidate()
         ticker = nil
         endDate = nil
@@ -99,6 +162,24 @@ final class TimerModel: ObservableObject {
         closeWarning()
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
+        // Without restoring, the saved level stays in the defaults for later.
+        if restoringVolume { restoreVolume() } else { savedVolume = nil }
+    }
+
+    /// ⌃⌥⌘S: start a timer with the last length used, or cancel the running one.
+    func toggleFromShortcut() {
+        if isRunning {
+            cancel()
+            showToast("Timer cancelled")
+            return
+        }
+        start(minutes: lastMinutes)
+        if isRunning {
+            let verb = action == .sleep ? "Sleeping" : "Shutting down"
+            showToast("\(verb) in \(formatMinutes(lastMinutes))")
+        } else {
+            showToast(message ?? "Couldn't start the timer")
+        }
     }
 
     private func tick() {
@@ -106,17 +187,83 @@ final class TimerModel: ObservableObject {
         remaining = max(0, Int(end.timeIntervalSinceNow.rounded(.up)))
         if remaining == 0 {
             let chosen = action
-            cancel()
+            if savedVolume != nil { setVolume(0) }
+            // Keep the saved volume to put back after waking or the next launch.
+            cancel(restoringVolume: false)
             perform(chosen)
-        } else if remaining <= 60 && !warningShown {
+            return
+        }
+        if remaining <= 60 && !warningShown {
             warningShown = true
             showWarning()
         }
+        if remaining <= 60 && fadeVolume { fade() }
     }
 
     private func actionChanged() {
         message = nil
     }
+
+    // MARK: Launch at login
+
+    func refreshLaunchAtLogin() {
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    func setLaunchAtLogin(_ on: Bool) {
+        message = nil
+        do {
+            if on {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            message = "Couldn't change Launch at Login: \(error.localizedDescription)"
+        }
+        if on && SMAppService.mainApp.status == .requiresApproval {
+            message = "Allow Iru in System Settings > General > Login Items."
+            SMAppService.openSystemSettingsLoginItems()
+        }
+        refreshLaunchAtLogin()
+    }
+
+    // MARK: Volume fade
+
+    private func outputVolume() -> Int? {
+        var error: NSDictionary?
+        let result = NSAppleScript(source: "output volume of (get volume settings)")?
+            .executeAndReturnError(&error)
+        // Some outputs (such as HDMI) have no volume and return "missing value".
+        guard error == nil, let result, result.descriptorType == DescType(typeSInt32) else { return nil }
+        return Int(result.int32Value)
+    }
+
+    private func setVolume(_ level: Int) {
+        _ = runScript("set volume output volume \(min(max(level, 0), 100))")
+    }
+
+    /// Lowers the volume in step with the last minute, reaching zero at the end.
+    private func fade() {
+        if savedVolume == nil {
+            guard let level = outputVolume(), level > 0 else { return }
+            savedVolume = level
+            // Saved to disk too, so a Shut Down doesn't leave the volume at zero.
+            defaults.set(level, forKey: Keys.restoreVolume)
+        }
+        guard let start = savedVolume else { return }
+        setVolume(start * remaining / 60)
+    }
+
+    /// Puts the volume back to where it was before a fade, if one happened.
+    private func restoreVolume() {
+        let saved = savedVolume ?? (defaults.object(forKey: Keys.restoreVolume) as? Int)
+        savedVolume = nil
+        defaults.removeObject(forKey: Keys.restoreVolume)
+        if let saved { setVolume(saved) }
+    }
+
+    // MARK: Actions
 
     private var permissionHelp: String {
         "Allow Iru to control System Events in System Settings > Privacy & Security > Automation."
@@ -140,10 +287,46 @@ final class TimerModel: ObservableObject {
             let task = Process()
             task.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
             task.arguments = ["sleepnow"]
-            do { try task.run() } catch { message = "Could not put the Mac to sleep." }
+            do { try task.run() } catch {
+                message = "Could not put the Mac to sleep."
+                restoreVolume()
+            }
         case .shutDown:
             if !runScript("tell application \"System Events\" to shut down") {
                 message = "Shut down failed. " + permissionHelp
+                restoreVolume()
+            }
+        }
+    }
+
+    // MARK: Windows
+
+    /// A short notice near the top of the screen, for the keyboard shortcut.
+    private func showToast(_ text: String) {
+        toastPanel?.close()
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 52),
+                            styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.isReleasedWhenClosed = false
+        panel.contentView = NSHostingView(rootView: ToastView(text: text, color: Theme.accent(action)))
+        if let screen = NSScreen.main?.visibleFrame {
+            panel.setFrameOrigin(NSPoint(x: screen.midX - 160, y: screen.maxY - 90))
+        }
+        panel.orderFrontRegardless()
+        toastPanel = panel
+        toastGeneration += 1
+        let generation = toastGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.toastGeneration == generation else { return }
+                self.toastPanel?.close()
+                self.toastPanel = nil
             }
         }
     }
@@ -358,6 +541,52 @@ struct ProgressBar: View {
     }
 }
 
+/// A system-wide ⌃⌥⌘S shortcut. Carbon hot keys need no Accessibility permission.
+final class GlobalShortcut {
+    private var hotKey: EventHotKeyRef?
+    private var handler: EventHandlerRef?
+    private nonisolated(unsafe) static var action: (() -> Void)?
+    var isRegistered: Bool { hotKey != nil }
+
+    init(action: @escaping () -> Void) {
+        GlobalShortcut.action = action
+        var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+                                    eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            GlobalShortcut.action?()
+            return noErr
+        }, 1, &pressed, nil, &handler)
+        let id = EventHotKeyID(signature: OSType(0x4972_7531), id: 1) // "Iru1"
+        let status = RegisterEventHotKey(UInt32(kVK_ANSI_S),
+                                         UInt32(controlKey | optionKey | cmdKey),
+                                         id, GetApplicationEventTarget(), 0, &hotKey)
+        // Another app may already own the shortcut.
+        if status != noErr { hotKey = nil }
+    }
+}
+
+struct ToastView: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "moon.zzz.fill")
+                .foregroundStyle(Theme.yellow)
+            Text(text)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Theme.card, in: Capsule())
+        .overlay(Capsule().strokeBorder(color.opacity(0.6)))
+        .frame(width: 320, height: 52)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
 struct WarningView: View {
     @ObservedObject var model: TimerModel
 
@@ -389,7 +618,7 @@ struct WarningView: View {
 
 struct MenuView: View {
     @ObservedObject var model: TimerModel
-    @State private var customText = "45"
+    @State private var customText = ""
 
     private var customMinutes: Int? {
         guard let value = Int(customText.trimmingCharacters(in: .whitespaces)),
@@ -425,6 +654,8 @@ struct MenuView: View {
                      : "save your work first!")
             }
 
+            settings
+
             if let message = model.message {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
@@ -438,6 +669,39 @@ struct MenuView: View {
         .frame(width: 300)
         .background(GridBackground())
         .environment(\.colorScheme, .dark)
+        .onAppear {
+            if customText.isEmpty { customText = String(model.customMinutes) }
+            model.refreshLaunchAtLogin()
+        }
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            settingRow("Fade out volume in the last minute", isOn: $model.fadeVolume)
+            settingRow("Launch at login", isOn: Binding(
+                get: { model.launchAtLogin },
+                set: { model.setLaunchAtLogin($0) }))
+            if model.shortcutAvailable {
+                Text("⌃⌥⌘S starts or cancels a \(formatMinutes(model.lastMinutes)) timer from anywhere")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .modifier(CardStyle())
+    }
+
+    private func settingRow(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+            Spacer(minLength: 8)
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(accent)
+        }
     }
 
     private var actionSwitch: some View {
@@ -537,7 +801,7 @@ struct MenuView: View {
     }
 
     private func startCustom() {
-        if let minutes = customMinutes { model.start(minutes: minutes) }
+        if let minutes = customMinutes { model.startCustom(minutes: minutes) }
     }
 }
 

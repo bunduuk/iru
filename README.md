@@ -11,12 +11,15 @@ A tiny Mac menu bar app that puts your Mac to sleep, or shuts it down, when a ti
 ## Features
 
 - Lives in the menu bar, with the time left next to the moon icon
-- 30, 60 and 90 minute presets, or any custom time up to 24 hours
+- 30, 60 and 90 minute presets, or any custom time up to 24 hours (it remembers the last one)
 - Sleep or Shut Down, chosen before you start (cancel the timer to change it)
 - Cancel or add 15 minutes at any time
 - A warning one minute before the end, in case you're still awake
 - Keeps the Mac from idle-sleeping while it counts down
 - Cancels itself if you put the Mac to sleep yourself
+- **⌃⌥⌘S** from any app starts a timer with the last time you used, or cancels the running one
+- Optionally fades the volume out over the last minute, and puts it back afterwards
+- A Launch at Login switch
 
 ## Requirements
 
@@ -28,7 +31,11 @@ Download `Iru.zip` from the latest release, unzip it and move **Iru** into Appli
 
 The app isn't signed with an Apple Developer ID, so the first time you open it, right-click it and choose **Open**, or allow it in **System Settings > Privacy & Security**.
 
-To start it automatically, add it in **System Settings > General > Login Items**.
+To start it automatically, turn on **Launch at login** in Iru's menu.
+
+## Volume fade
+
+Turn on **Fade out volume in the last minute** and the volume slides down to zero as the timer ends, so whatever's playing drifts off with you. It comes back to its old level if you cancel, add time, or wake the Mac. After a Shut Down, it comes back the next time Iru opens, so the fade works best with **Launch at login** on.
 
 ## Shut Down permission
 
